@@ -1,0 +1,129 @@
+name = "openai-queue-api"
+main = "src/index.ts"
+compatibility_date = "2024-01-15"
+compatibility_flags = ["nodejs_compat"]
+
+[build]
+command = "npm run build"
+
+# Development Environment
+[env.development]
+name = "openai-queue-api-dev"
+vars = { 
+  ENVIRONMENT = "development",
+  LOG_LEVEL = "debug",
+  ENABLE_METRICS = "true"
+}
+
+kv_namespaces = [
+  { binding = "API_KEYS", id = "dev_api_keys_namespace_id" },
+  { binding = "RESULTS", id = "dev_results_namespace_id" },
+  { binding = "RATE_LIMITS", id = "dev_rate_limits_namespace_id" }
+]
+
+queues = [
+  { binding = "OPENAI_QUEUE", queue_name = "dev-openai-queue" },
+  { binding = "OPENAI_DLQ", queue_name = "dev-openai-dlq" }
+]
+
+durable_objects.bindings = [
+  { name = "QUEUE_COORDINATOR", class_name = "QueueCoordinator" }
+]
+
+# Staging Environment
+[env.staging]
+name = "openai-queue-api-staging"
+vars = { 
+  ENVIRONMENT = "staging",
+  LOG_LEVEL = "info",
+  ENABLE_METRICS = "true"
+}
+
+kv_namespaces = [
+  { binding = "API_KEYS", id = "staging_api_keys_namespace_id" },
+  { binding = "RESULTS", id = "staging_results_namespace_id" },
+  { binding = "RATE_LIMITS", id = "staging_rate_limits_namespace_id" }
+]
+
+queues = [
+  { binding = "OPENAI_QUEUE", queue_name = "staging-openai-queue" },
+  { binding = "OPENAI_DLQ", queue_name = "staging-openai-dlq" }
+]
+
+durable_objects.bindings = [
+  { name = "QUEUE_COORDINATOR", class_name = "QueueCoordinator" }
+]
+
+# Production Environment
+[env.production]
+name = "openai-queue-api-prod"
+vars = { 
+  ENVIRONMENT = "production",
+  LOG_LEVEL = "info",
+  ENABLE_METRICS = "true"
+}
+
+kv_namespaces = [
+  { binding = "API_KEYS", id = "prod_api_keys_namespace_id" },
+  { binding = "RESULTS", id = "prod_results_namespace_id" },
+  { binding = "RATE_LIMITS", id = "prod_rate_limits_namespace_id" }
+]
+
+queues = [
+  { binding = "OPENAI_QUEUE", queue_name = "prod-openai-queue" },
+  { binding = "OPENAI_DLQ", queue_name = "prod-openai-dlq" }
+]
+
+durable_objects.bindings = [
+  { name = "QUEUE_COORDINATOR", class_name = "QueueCoordinator" }
+]
+
+# Processor Worker Configuration
+[[workers]]
+name = "openai-queue-processor"
+main = "src/processor.ts"
+compatibility_date = "2024-01-15"
+
+[workers.env.development]
+name = "openai-queue-processor-dev"
+vars = { ENVIRONMENT = "development" }
+
+[workers.env.staging]
+name = "openai-queue-processor-staging"
+vars = { ENVIRONMENT = "staging" }
+
+[workers.env.production]
+name = "openai-queue-processor-prod"
+vars = { ENVIRONMENT = "production" }
+
+# Durable Objects
+[durable_objects]
+bindings = [
+  { name = "QUEUE_COORDINATOR", class_name = "QueueCoordinator" }
+]
+
+[[migrations]]
+tag = "v1"
+new_classes = ["QueueCoordinator"]
+
+# Queue Configuration
+[[queues.producers]]
+queue = "dev-openai-queue"
+max_batch_size = 1
+max_batch_timeout = 1
+max_retries = 3
+dead_letter_queue = "dev-openai-dlq"
+
+[[queues.producers]]
+queue = "staging-openai-queue"
+max_batch_size = 1
+max_batch_timeout = 1
+max_retries = 3
+dead_letter_queue = "staging-openai-dlq"
+
+[[queues.producers]]
+queue = "prod-openai-queue"
+max_batch_size = 1
+max_batch_timeout = 1
+max_retries = 3
+dead_letter_queue = "prod-openai-dlq"
