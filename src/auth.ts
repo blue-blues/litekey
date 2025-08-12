@@ -76,7 +76,7 @@ export class AuthService {
     try {
       // Hash the API key for lookup
       const keyHash = await this.hashAPIKey(apiKey);
-      const keyData = await this.env.API_KEYS.get(`key:${keyHash}`, { type: 'json' });
+      const keyData = await this.env.OPENAI_DATA.get(`api_keys:${keyHash}`, { type: 'json' });
       return keyData as APIKey | null;
     } catch (error) {
       return null;
@@ -159,8 +159,8 @@ export class AuthService {
       }
     };
 
-    // Store in KV
-    await this.env.API_KEYS.put(`key:${keyHash}`, JSON.stringify(keyData));
+    // Store in KV with prefixed key
+    await this.env.OPENAI_DATA.put(`api_keys:${keyHash}`, JSON.stringify(keyData));
     
     return { key: apiKey, keyData };
   }
@@ -179,11 +179,11 @@ export class RateLimiter {
   constructor(private env: Env) {}
 
   public async checkRateLimit(clientId: string, limits: RateLimitConfig): Promise<RateLimitResult> {
-    const key = `rate_limit:${clientId}`;
+    const key = `rate_limits:${clientId}`;
     const now = Date.now();
     
     // Get current state
-    const stateData = await this.env.RATE_LIMITS.get(key, { type: 'json' });
+    const stateData = await this.env.OPENAI_DATA.get(key, { type: 'json' });
     const state: RateLimitState = stateData || {
       requestsThisMinute: 0,
       requestsToday: 0,
@@ -236,7 +236,7 @@ export class RateLimiter {
     state.requestsToday++;
     state.concurrentRequests++;
 
-    await this.env.RATE_LIMITS.put(key, JSON.stringify(state), { expirationTtl: 86400 });
+    await this.env.OPENAI_DATA.put(key, JSON.stringify(state), { expirationTtl: 86400 });
 
     return {
       allowed: true,
@@ -246,13 +246,13 @@ export class RateLimiter {
   }
 
   public async decrementConcurrentRequests(clientId: string): Promise<void> {
-    const key = `rate_limit:${clientId}`;
-    const stateData = await this.env.RATE_LIMITS.get(key, { type: 'json' });
+    const key = `rate_limits:${clientId}`;
+    const stateData = await this.env.OPENAI_DATA.get(key, { type: 'json' });
     
     if (stateData) {
       const state: RateLimitState = stateData;
       state.concurrentRequests = Math.max(0, state.concurrentRequests - 1);
-      await this.env.RATE_LIMITS.put(key, JSON.stringify(state), { expirationTtl: 86400 });
+      await this.env.OPENAI_DATA.put(key, JSON.stringify(state), { expirationTtl: 86400 });
     }
   }
 }

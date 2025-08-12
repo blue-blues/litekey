@@ -1,11 +1,22 @@
 import { Router } from './router';
-import { Env, QueueMessage, QueueItem } from './types';
+import { Env } from './types';
 import { authMiddleware, rateLimitMiddleware, RateLimiter } from './auth';
 import { ErrorHandler } from './error-handler';
 import { OpenAIInterface, extractPriority, extractClientId, createSuccessResponse, createAcceptedResponse } from './openai-interface';
+import { SimpleQueueManager, QueueItem } from './simple-queue-manager';
 
 // Create router
 const router = new Router();
+
+// Global queue manager instance
+let globalQueueManager: SimpleQueueManager | null = null;
+
+function getQueueManager(env: Env): SimpleQueueManager {
+  if (!globalQueueManager) {
+    globalQueueManager = new SimpleQueueManager(env);
+  }
+  return globalQueueManager;
+}
 
 // CORS middleware
 const corsMiddleware = (request: any) => {
@@ -95,63 +106,28 @@ router.post('/v1/chat/completions', async (request: any, env: Env) => {
     const priority = extractPriority(request.headers);
     const customClientId = extractClientId(request.headers);
 
-    // Create queue message
-    const queueMessage: QueueMessage = {
+    // Add to queue manager
+    const queueManager = getQueueManager(env);
+    const queueInfo = await queueManager.addToQueue({
       requestId,
       clientId: customClientId || clientId,
-      timestamp: Date.now(),
-      priority,
       request: {
         method: request.method,
         path: new (globalThis as any).URL(request.url).pathname,
         headers: Object.fromEntries(request.headers.entries()),
         body: bodyString
       },
-      metadata: {
-        retryCount: 0,
-        originalTimestamp: Date.now(),
-        clientApiKey: request.headers.get('Authorization')?.substring(7) || ''
-      }
-    };
-
-    // Create queue item for Durable Object
-    const queueItem: QueueItem = {
-      requestId,
-      clientId: customClientId || clientId,
-      status: 'queued',
-      queuedAt: Date.now(),
-      retryCount: 0,
-      priority
-    };
-
-    // Send to Cloudflare Queue
-    await env.OPENAI_QUEUE.send(queueMessage);
-
-    // Update Durable Object
-    const coordinatorId = env.QUEUE_COORDINATOR.idFromName('global');
-    const coordinator = env.QUEUE_COORDINATOR.get(coordinatorId);
-    
-    const coordinatorResponse = await coordinator.fetch(new (globalThis as any).Request(
-      'https://queue-coordinator/enqueue',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(queueItem)
-      }
-    ));
-
-    if (!coordinatorResponse.ok) {
-      throw ErrorHandler.createSystemError('queue_error', 'Failed to enqueue request');
-    }
-
-    const queueInfo = await coordinatorResponse.json();
+      timestamp: Date.now(),
+      priority,
+      retryCount: 0
+    });
     
     // Create response
     const baseUrl = new (globalThis as any).URL(request.url).origin;
     const queueResponse = openaiInterface.createQueueResponse(
       requestId,
-      queueInfo.queuePosition || 1,
-      queueInfo.estimatedWaitTime || 30,
+      queueInfo.queuePosition,
+      queueInfo.estimatedWaitTime,
       baseUrl
     );
 
@@ -191,27 +167,16 @@ router.get('/v1/status/:requestId', async (request: any, env: Env) => {
       );
     }
 
-    // Get status from Durable Object
-    const coordinatorId = env.QUEUE_COORDINATOR.idFromName('global');
-    const coordinator = env.QUEUE_COORDINATOR.get(coordinatorId);
+    // Get status from KV storage with prefixed key
+    const statusData = await env.OPENAI_DATA.get(`status:${requestId}`, { type: 'json' });
     
-    const response = await coordinator.fetch(new (globalThis as any).Request(
-      `https://queue-coordinator/status?requestId=${requestId}`,
-      { method: 'GET' }
-    ));
-
-    if (response.status === 404) {
+    if (!statusData) {
       return ErrorHandler.createErrorResponse(
         ErrorHandler.createClientError('request_not_found', 'Request not found or expired'),
         requestId
       );
     }
 
-    if (!response.ok) {
-      throw ErrorHandler.createSystemError('status_error', 'Failed to get request status');
-    }
-
-    const statusData = await response.json();
     const openaiInterface = new OpenAIInterface(env);
     
     const statusResponse = openaiInterface.createStatusResponse(
@@ -258,8 +223,8 @@ router.get('/v1/result/:requestId', async (request: any, env: Env) => {
       );
     }
 
-    // Get result from KV storage
-    const resultData = await env.RESULTS.get(`result:${requestId}`, { type: 'json' });
+    // Get result from KV storage with prefixed key
+    const resultData = await env.OPENAI_DATA.get(`result:${requestId}`, { type: 'json' });
     
     if (!resultData) {
       return ErrorHandler.createErrorResponse(
@@ -304,29 +269,17 @@ router.get('/v1/result/:requestId', async (request: any, env: Env) => {
 // Queue metrics endpoint
 router.get('/v1/queue/status', async (request: any, env: Env) => {
   try {
-    // Get metrics from Durable Object
-    const coordinatorId = env.QUEUE_COORDINATOR.idFromName('global');
-    const coordinator = env.QUEUE_COORDINATOR.get(coordinatorId);
-    
-    const response = await coordinator.fetch(new (globalThis as any).Request(
-      'https://queue-coordinator/metrics',
-      { method: 'GET' }
-    ));
-
-    if (!response.ok) {
-      throw ErrorHandler.createSystemError('metrics_error', 'Failed to get queue metrics');
-    }
-
-    const metrics = await response.json();
+    const queueManager = getQueueManager(env);
+    const queueStatus = queueManager.getQueueStatus();
     const openaiInterface = new OpenAIInterface(env);
 
     return createSuccessResponse({
-      queue_depth: metrics.queueDepth || 0,
-      average_wait_time: metrics.averageProcessingTime ? Math.ceil(metrics.averageProcessingTime / 1000) : 30,
-      processing_rate: `${metrics.throughputPerMinute || 0}/min`,
-      current_request: metrics.processingState?.currentRequest || null,
-      total_processed: metrics.processingState?.totalProcessed || 0,
-      total_failed: metrics.processingState?.totalFailed || 0
+      queue_depth: queueStatus.queueDepth,
+      average_wait_time: queueStatus.queueDepth * 30, // 30 seconds per request estimate
+      processing_rate: queueStatus.processing ? '1/min' : '0/min',
+      current_request: queueStatus.processing ? 'processing' : null,
+      total_processed: 0, // Would need to track this
+      total_failed: 0 // Would need to track this
     }, {
       ...openaiInterface.createCORSHeaders(),
       ...openaiInterface.createSecurityHeaders()
@@ -367,29 +320,24 @@ router.delete('/v1/requests/:requestId', async (request: any, env: Env) => {
       );
     }
 
-    // Update request status to cancelled (implementation would depend on current status)
-    const coordinatorId = env.QUEUE_COORDINATOR.idFromName('global');
-    const coordinator = env.QUEUE_COORDINATOR.get(coordinatorId);
-    
-    const response = await coordinator.fetch(new (globalThis as any).Request(
-      'https://queue-coordinator/fail',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          requestId,
-          error: 'Request cancelled by client',
-          retryable: false
-        })
-      }
-    ));
-
-    if (response.status === 404) {
+    // Update request status to cancelled in KV
+    const statusData = await env.OPENAI_DATA.get(`status:${requestId}`, { type: 'json' });
+    if (!statusData) {
       return ErrorHandler.createErrorResponse(
         ErrorHandler.createClientError('request_not_found', 'Request not found or already completed'),
         requestId
       );
     }
+
+    // Update status to cancelled
+    await env.OPENAI_DATA.put(`status:${requestId}`, JSON.stringify({
+      ...statusData,
+      status: 'cancelled',
+      cancelledAt: Date.now(),
+      error: 'Request cancelled by client'
+    }), {
+      expirationTtl: 3600 // 1 hour
+    });
 
     const openaiInterface = new OpenAIInterface(env);
 
@@ -440,6 +388,3 @@ export default {
     }
   }
 };
-
-// Export Durable Object
-export { QueueCoordinator } from './queue-coordinator';

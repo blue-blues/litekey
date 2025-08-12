@@ -50,7 +50,7 @@ declare global {
   }
 }
 
-// Environment interface for Cloudflare Workers
+// Environment interface for Cloudflare Workers (Free Tier)
 export interface Env {
   // Environment variables
   ENVIRONMENT: 'development' | 'staging' | 'production';
@@ -59,17 +59,9 @@ export interface Env {
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
   ENABLE_METRICS: string;
   
-  // KV Namespaces
-  API_KEYS: KVNamespace;
-  RESULTS: KVNamespace;
-  RATE_LIMITS: KVNamespace;
-  
-  // Queues
-  OPENAI_QUEUE: Queue;
-  OPENAI_DLQ: Queue;
-  
-  // Durable Objects
-  QUEUE_COORDINATOR: DurableObjectNamespace;
+  // Single KV Namespace (Free Tier Limit: 1 namespace)
+  // Uses prefixed keys: "api_keys:", "results:", "rate_limits:", "status:"
+  OPENAI_DATA: KVNamespace;
   
   // Secrets
   JWT_SECRET: string;
